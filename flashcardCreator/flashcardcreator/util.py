@@ -19,7 +19,7 @@
 # Contains methods related with the configuration files
 import os
 import logging
-from html import unescape
+from html.parser import HTMLParser
 from itertools import chain
 
 EXPRESSION_WORD_TYPE = 'expression'
@@ -50,11 +50,29 @@ def convert_to_absolute_path(relative_file):
     return file_path
 
 
+class _PonsTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _pons_text(fragment):
+    """Keep the translation and explanation without PONS markup or its leading ≈."""
+    parser = _PonsTextParser()
+    parser.feed(fragment)
+    parser.close()
+    return ''.join(parser.parts).strip().removeprefix('≈').lstrip()
+
+
 def format_translation_suggestions(pons_translations, deepl_translations):
     """Merge PONS and DeepL suggestions in the order they first appear."""
     suggestions = {}
-    # Only PONS returns HTML entities. DeepL returns plain text.
-    for text in chain(map(unescape, pons_translations), deepl_translations):
+    # Only PONS returns HTML. DeepL returns plain text.
+    pons_texts = filter(None, map(_pons_text, pons_translations))
+    for text in chain(pons_texts, deepl_translations):
         key = text.casefold()
         previous = suggestions.get(key)
         # Keep a supplied capitalized spelling without moving the suggestion.

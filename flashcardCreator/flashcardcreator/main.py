@@ -526,8 +526,27 @@ class WordFinder:
 
 
     @staticmethod
+    def _canonical_stress(word):
+        # Chitanka writes a backtick after the stressed vowel; accept the same
+        # spelling as a combining accent or as a precomposed Cyrillic letter.
+        word = re.sub(r"([аеёиоуъюя])['`]", lambda match: match[1] + '\u0300', word, flags=re.IGNORECASE)
+        decomposed = unicodedata.normalize('NFD', word).replace('\u0301', '\u0300')
+        return unicodedata.normalize('NFC', decomposed)
+
+
+    @staticmethod
+    def _stress_key(word):
+        if not word:
+            return None
+        canonical = WordFinder._canonical_stress(word.strip().lower())
+        if '\u0300' not in unicodedata.normalize('NFD', canonical):
+            return None
+        return canonical
+
+
+    @staticmethod
     def _trim_lower_case_remove_accents(input_word: str):
-        return WordFinder._remove_accents(input_word.strip().lower())
+        return WordFinder._remove_accents(WordFinder._canonical_stress(input_word.strip().lower()))
 
 
     @staticmethod
@@ -539,35 +558,70 @@ class WordFinder:
             'word_to_search_like_name': word_like_a_name}
         return flashcardcreator.database.return_rows_of_sql_statement(
             GRAMMATICAL_DATABASE_LOCAL_FILENAME, '''
-                SELECT DISTINCT w.id, w.name, w.type_id, wt.speech_part, w.meaning
-                FROM derivative_form as df
-                    join word as w
-                    on w.id = df.base_word_id
-                    join word_type as wt
-                    on w.type_id = wt.id
-                where df.name in (:word_to_search, :word_to_search_like_name)
-            UNION 
-                SELECT DISTINCT w.id, w.name, w.type_id, wt.speech_part, w.meaning
-                FROM word as w
-                    join word_type as wt
-                    on w.type_id = wt.id
-                WHERE w.name in (:word_to_search, :word_to_search_like_name)
-                AND NOT EXISTS (SELECT 1 FROM derivative_form as df WHERE df.base_word_id = w.id);
+            WITH matches AS (
+                SELECT w.id, w.name, w.type_id, wt.speech_part, w.meaning,
+                       w.name_stressed AS root_stressed,
+                       COALESCE(NULLIF(NULLIF(df.name_stressed, df.name), ''),
+                           CASE WHEN df.name = w.name THEN w.name_stressed END) AS matched_stressed
+                FROM derivative_form AS df
+                JOIN word AS w ON w.id = df.base_word_id
+                JOIN word_type AS wt ON w.type_id = wt.id
+                WHERE df.name IN (:word_to_search, :word_to_search_like_name)
+                UNION
+                SELECT w.id, w.name, w.type_id, wt.speech_part, w.meaning,
+                       w.name_stressed, w.name_stressed
+                FROM word AS w
+                JOIN word_type AS wt ON w.type_id = wt.id
+                WHERE w.name IN (:word_to_search, :word_to_search_like_name)
+                AND NOT EXISTS (SELECT 1 FROM derivative_form AS df WHERE df.base_word_id = w.id)
+            )
+            SELECT matches.*, EXISTS (
+                SELECT 1 FROM word AS sibling
+                WHERE sibling.name = matches.name
+                AND NULLIF(sibling.name_stressed, '') <> matches.root_stressed
+            )
+            FROM matches
         ''', search_params)
+
+
+    @staticmethod
+    def _prefer_matching_stress(rows, word):
+        requested = WordFinder._stress_key(word)
+        if requested:
+            exact = [row for row in rows if WordFinder._stress_key(row[6]) == requested]
+            if exact:
+                rows = exact
+            else:
+                # Some dictionary forms do not record stress. Keep those rather
+                # than preferring a known, incompatible stress.
+                unmarked = [row for row in rows if WordFinder._stress_key(row[6]) is None]
+                if unmarked:
+                    rows = unmarked
+
+        choices = {}
+        for word_id, root, type_id, part, meaning, stressed_root, _, has_homograph in rows:
+            if has_homograph and WordFinder._stress_key(stressed_root):
+                # Card tables use the spelling as a primary key. Keep the
+                # stress for homographs so different dictionary IDs can coexist.
+                root = WordFinder._canonical_stress(stressed_root)
+            choices.setdefault(word_id, (word_id, root, type_id, part, meaning))
+        return list(choices.values())
 
 
     @staticmethod
     def _find_word(word_to_search: str, other_word_type):
         """Look up a word and let the user choose between multiple matches."""
         normalized = WordFinder._trim_lower_case_remove_accents(word_to_search)
-        found_classified_words = WordFinder._lookup_forms(normalized)
+        matches = WordFinder._lookup_forms(normalized)
+        spelling = word_to_search.strip()
         # Retry a single Bulgarian word without its trailing exclamation marks.
         # Keep exact matches and explicitly typed entries such as interjections.
-        if (not found_classified_words and other_word_type is None
+        if (not matches and other_word_type is None
                 and re.fullmatch(r'[а-я]+!+', normalized)):
-            found_classified_words = WordFinder._lookup_forms(
-                normalized.rstrip('!'))
+            matches = WordFinder._lookup_forms(normalized.rstrip('!'))
+            spelling = spelling.rstrip('!')
 
+        found_classified_words = WordFinder._prefer_matching_stress(matches, spelling)
         if not found_classified_words:
             if other_word_type is not None:
                 logger.debug(

@@ -16,21 +16,18 @@
 #  along with this program; if not, see <http://www.gnu.org/licenses/>.
 #
 
-# This script is the starting point. Process the input, ask the user for additional
-# information and stores the new word on the database with its translation
+# Import vocabulary or export existing flashcards.
 
 import argparse
 import logging.config
-from tkinter import messagebox
+import sqlite3
 
-from flashcardcreator.main import set_flashcard_database, \
-    load_logging_configuration, WordFinder, \
-    import_words_from_text_file
-from flashcardcreator.userinput import ask_user_for_a_word_and_a_type
+from flashcardcreator.anki_export import export_anki
 from flashcardcreator.util import OTHER_WORD_TYPES
 from flashcardcreator.language import prompt
 
 logger = logging.getLogger(__name__)
+
 
 def help_text(english):
     # argparse treats percent signs in help messages as format specifiers.
@@ -47,20 +44,19 @@ parser.add_argument('-v', '--verbose', action='store_true',
 parser.add_argument('-vv', '--debug', action='store_true',
                     help=help_text('Shows debug information'))
 
-group_word_source = parser.add_argument_group(prompt('Word source'),
-                                              prompt('Where does the word(s) come from?'))
-exclusive_group_word_source = group_word_source.add_mutually_exclusive_group(
-    required=True)
-exclusive_group_word_source.add_argument('-a', '--ask-word-continuously',
-                                         action='store_true', required=False,
-                                         help=help_text('Ask the user to enter one or more words'))
-exclusive_group_word_source.add_argument('-w', '--word', dest='word_to_import',
-                                         metavar='WORD',
-                                         help=help_text('One word as parameter in the command line'))
-exclusive_group_word_source.add_argument('-i', '--input-file',
-                                         dest='input_file_path',
-                                         type=str,
-                                         help=help_text('A file with words to import. It must exist. Please check the file format in the documentation.'))
+action = parser.add_mutually_exclusive_group(required=True)
+action.add_argument('-a', '--ask-word-continuously',
+                    action='store_true',
+                    help=help_text('Ask the user to enter one or more words'))
+action.add_argument('-w', '--word', dest='word_to_import',
+                    metavar='WORD',
+                    help=help_text('One word as parameter in the command line'))
+action.add_argument('-i', '--input-file', dest='input_file_path',
+                    help=help_text('A file with words to import. It must exist. Please check the file format in the documentation.'))
+action.add_argument('--export-anki', metavar='FILE',
+                    help=help_text('Export all flashcards to a new Anki CSV file'))
+parser.add_argument('--pending-only', action='store_true',
+                    help=help_text('Only export cards without an export date'))
 parser.add_argument('-o', '--output-file',
                     dest='output_file_path',
                     type=str,
@@ -71,11 +67,33 @@ parser.add_argument('-t', '--other-word-type',
 
 global_arguments = parser.parse_args()
 logger.debug(f'Received parameters: {global_arguments}')
+if global_arguments.export_anki is not None:
+    if (global_arguments.output_file_path is not None
+            or global_arguments.other_word_type is not None):
+        parser.error(prompt('Cannot use --output-file or --other-word-type with --export-anki'))
+    try:
+        count = export_anki(global_arguments.flashcard_database,
+                            global_arguments.export_anki,
+                            pending_only=global_arguments.pending_only)
+    except (OSError, sqlite3.Error) as error:
+        parser.error(str(error))
+    print(prompt('Exported {count} cards to {file}').format(
+        count=count, file=global_arguments.export_anki))
+    parser.exit()
+if global_arguments.pending_only:
+    parser.error(prompt('--pending-only requires --export-anki'))
 if global_arguments.ask_word_continuously and global_arguments.other_word_type is not None:
     parser.error(
         prompt("The parameter --other-word-type can only be used when only word is imported"))
 if global_arguments.input_file_path and global_arguments.output_file_path is None:
     parser.error(prompt("The parameter --output-file is missing"))
+
+# Only word imports need Tk dialogs and initialise the online translation clients.
+from tkinter import messagebox
+from flashcardcreator.main import set_flashcard_database, \
+    load_logging_configuration, WordFinder, \
+    import_words_from_text_file
+from flashcardcreator.userinput import ask_user_for_a_word_and_a_type
 
 set_flashcard_database(global_arguments.flashcard_database)
 load_logging_configuration(debug=global_arguments.debug,

@@ -67,6 +67,33 @@ cp apiKeys.ini.template apiKeys.ini
 
 ## Usage
 
+### Export to Anki
+
+From `flashcardCreator`, export the saved cards to a new UTF-8 CSV file.
+This works offline with Python alone, without a translation key or a grammar
+dictionary download.
+
+```bash
+python start.py --export-anki cards.csv
+```
+
+The default is all cards in `flashcards.sqlite`. Use `-d PATH` for another
+flashcard database or add `--pending-only` for cards with no export date.
+Neither command changes the database or its export dates. Choose a new
+filename for each export. Existing files are never overwritten.
+
+1. In Anki Desktop (2.1.54 or later), choose **File → Import** and open the CSV.
+2. Check the preview and choose a deck. The file maps the database's read
+   cards to **Basic** and write cards to **Basic (type in the answer)**.
+   If your note types have different names, set `Basic` and
+   `Basic (type in the answer)` under `[prompts]` in `conf/language.ini`
+   to the names in your collection before exporting.
+3. Review the duplicate settings before importing into an existing collection.
+   Anki can match notes by the first field, and different answers can share a
+   prompt. After importing, sync Anki Desktop to study the cards on AnkiWeb.
+
+### Add words
+
 Now you are ready to create your own flashcards. 
 
 Add many words typing them:
